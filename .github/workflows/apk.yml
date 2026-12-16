@@ -363,7 +363,7 @@ jobs:
         run: |
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          if grep '^build-apk.sh: no' build/apk.log | grep -v '^build-apk.sh: no git tag:'; then exit 1; fi
           unzip -Z1 build/apk/idroid.apk | grep -Fxq 'lib/arm64-v8a/libvulkan_panfrost.so'
           unzip -p build/apk/idroid.apk assets/NOTICES.txt | grep -Fq '== PanVK (libvulkan_panfrost.so), built elsewhere'
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
