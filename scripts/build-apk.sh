@@ -41,8 +41,15 @@ APKSIGNER="$(tool "$BT/apksigner")"
 command -v zip >/dev/null || { echo "build-apk.sh: no zip: it packs the APK (install zip, or zip.exe on Windows)"; exit 1; }
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
-  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+if [ -n "${APK_MANIFEST_PACKAGE:-}" ]; then
+  echo "build-apk.sh: manifest package $APK_MANIFEST_PACKAGE"
+  "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+    --rename-manifest-package "$APK_MANIFEST_PACKAGE" \
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+else
+  "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+fi
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 # d8 reads a file of its own arguments, which keeps the command line short: where the SDK's
 # wrapper is a batch file, the shell hands it to cmd.exe, which limits what a command line
