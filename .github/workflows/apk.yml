@@ -379,7 +379,7 @@ jobs:
             printf '%s\n' "$MANIFEST_DUMP" | grep -Fq "$authority" || { echo "::error::missing isolated provider authority: $authority"; exit 1; }
           done
           printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.panvk.settings' || { echo "::error::settings task affinity is not isolated"; exit 1; }
-          if printf '%s\n' "$MANIFEST_DUMP" | grep -Eq 'dev\\.idroid\\.panel\\.(logs|files)'; then
+          if printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.logs' || printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.files'; then
             echo "::error::APK still contains an original iDroid provider authority"; exit 1
           fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
