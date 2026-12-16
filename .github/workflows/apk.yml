@@ -53,6 +53,9 @@ env:
   RVG_COMMITTED_METALLIBS: 1
   NDK_VERSION: 29.0.14206865
   XCODE_VERSION: "27.2"
+  PANVK_VERSION: "v1.6.0"
+  PANVK_SHA256: "7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c"
+  APK_MANIFEST_PACKAGE: "dev.idroid.panel.panvk"
 
 jobs:
   ios-kept:
@@ -204,7 +207,45 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: driver-${{ env.NDK_VERSION }}-${{ env.PANVK_SHA256 }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+
+      - name: Download and verify PanVK
+        if: steps.driver.outputs.cache-hit != 'true'
+        env:
+          PANVK_VERSION: ${{ env.PANVK_VERSION }}
+          PANVK_SHA256: ${{ env.PANVK_SHA256 }}
+        run: |
+          set -euo pipefail
+          ARCHIVE=build/panvk/mali-panvk-27.0.0-devel-r10.zip
+          mkdir -p build/panvk/unpacked
+          URL="https://github.com/JimVulkan/mali-panvk/releases/download/${PANVK_VERSION}/mali-panvk-27.0.0-devel-r10.zip"
+          curl --fail --location --retry 3 "$URL" --output "$ARCHIVE"
+          printf '%s  %s\n' "$PANVK_SHA256" "$ARCHIVE" | sha256sum --check
+          python3 - "$ARCHIVE" build/panvk/unpacked <<'PY'
+          import pathlib, sys, zipfile
+          archive, destination = map(pathlib.Path, sys.argv[1:])
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"PanVK ZIP CRC failure: {bad}")
+              print("PanVK archive entries:")
+              for item in z.infolist():
+                  print(f"  {item.filename} ({item.file_size} bytes)")
+              z.extractall(destination)
+          PY
+          mapfile -t PANVK_LIBS < <(find build/panvk/unpacked -type f -name libvulkan_panfrost.so)
+          mapfile -t PANVK_NOTICES_FILES < <(find build/panvk/unpacked -type f \( -name NOTICE.txt -o -name NOTICE \))
+          printf 'Found %s PanVK libraries and %s notice files\n' "${#PANVK_LIBS[@]}" "${#PANVK_NOTICES_FILES[@]}"
+          find build/panvk/unpacked -maxdepth 3 -type f -printf '%p (%s bytes)\n'
+          test "${#PANVK_LIBS[@]}" -eq 1 || { echo "::error::Expected exactly one libvulkan_panfrost.so"; exit 1; }
+          test "${#PANVK_NOTICES_FILES[@]}" -eq 1 || { echo "::error::Expected exactly one NOTICE.txt or NOTICE file"; exit 1; }
+          test -s "${PANVK_LIBS[0]}"
+          test -s "${PANVK_NOTICES_FILES[0]}"
+          ELF_INFO=$("$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "${PANVK_LIBS[0]}") || { echo "::error::llvm-readelf could not parse PanVK ELF"; exit 1; }
+          printf '%s\n' "$ELF_INFO"
+          grep -q 'AArch64' <<< "$ELF_INFO" || { echo "::error::PanVK library is not AArch64"; exit 1; }
+          printf 'PANVK=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_LIBS[0]}" >> "$GITHUB_ENV"
+          printf 'PANVK_NOTICES=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_NOTICES_FILES[0]}" >> "$GITHUB_ENV"
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -323,7 +364,24 @@ jobs:
         run: |
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          if grep '^build-apk.sh: no' build/apk.log | grep -v '^build-apk.sh: no git tag:'; then exit 1; fi
+          unzip -Z1 build/apk/idroid.apk | grep -Fxq 'lib/arm64-v8a/libvulkan_panfrost.so'
+          unzip -p build/apk/idroid.apk assets/NOTICES.txt | grep -Fq '== PanVK (libvulkan_panfrost.so), built elsewhere'
+          # This branch must install beside the regular iDroid, never replace it.
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          BADGING=$("$BT/aapt" dump badging build/apk/idroid.apk)
+          APP_ID=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p")
+          LAUNCHER=$(printf '%s\n' "$BADGING" | sed -n "s/^launchable-activity: name='\\([^']*\\)'.*/\\1/p")
+          test "$APP_ID" = "$APK_MANIFEST_PACKAGE" || { echo "::error::unexpected APK application ID: $APP_ID"; exit 1; }
+          test "$LAUNCHER" = "dev.idroid.panel.MainActivity" || { echo "::error::unexpected launcher activity: $LAUNCHER"; exit 1; }
+          MANIFEST_DUMP=$("$BT/aapt" dump xmltree build/apk/idroid.apk AndroidManifest.xml)
+          for authority in dev.idroid.panel.panvk.logs dev.idroid.panel.panvk.files; do
+            printf '%s\n' "$MANIFEST_DUMP" | grep -Fq "$authority" || { echo "::error::missing isolated provider authority: $authority"; exit 1; }
+          done
+          printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.panvk.settings' || { echo "::error::settings task affinity is not isolated"; exit 1; }
+          if printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.logs' || printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.files'; then
+            echo "::error::APK still contains an original iDroid provider authority"; exit 1
+          fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
