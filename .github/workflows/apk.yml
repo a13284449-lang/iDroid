@@ -53,6 +53,8 @@ env:
   RVG_COMMITTED_METALLIBS: 1
   NDK_VERSION: 29.0.14206865
   XCODE_VERSION: "27.2"
+  PANVK_VERSION: "v1.6.0"
+  PANVK_SHA256: "7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c"
 
 jobs:
   ios-kept:
@@ -204,7 +206,30 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: driver-${{ env.NDK_VERSION }}-${{ env.PANVK_SHA256 }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+
+      - name: Download and verify PanVK
+        if: steps.driver.outputs.cache-hit != 'true'
+        env:
+          PANVK_VERSION: ${{ env.PANVK_VERSION }}
+          PANVK_SHA256: ${{ env.PANVK_SHA256 }}
+        run: |
+          set -euo pipefail
+          ARCHIVE=build/panvk/mali-panvk-27.0.0-devel-r10.zip
+          mkdir -p build/panvk/unpacked
+          URL="https://github.com/JimVulkan/mali-panvk/releases/download/${PANVK_VERSION}/mali-panvk-27.0.0-devel-r10.zip"
+          curl --fail --location --retry 3 "$URL" --output "$ARCHIVE"
+          printf '%s  %s\n' "$PANVK_SHA256" "$ARCHIVE" | sha256sum --check
+          unzip -q "$ARCHIVE" -d build/panvk/unpacked
+          mapfile -t PANVK_LIBS < <(find build/panvk/unpacked -type f -name libvulkan_panfrost.so)
+          mapfile -t PANVK_NOTICES_FILES < <(find build/panvk/unpacked -type f -name NOTICE.txt)
+          test "${#PANVK_LIBS[@]}" -eq 1
+          test "${#PANVK_NOTICES_FILES[@]}" -eq 1
+          test -s "${PANVK_LIBS[0]}"
+          test -s "${PANVK_NOTICES_FILES[0]}"
+          "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "${PANVK_LIBS[0]}" | grep -q 'AArch64'
+          printf 'PANVK=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_LIBS[0]}" >> "$GITHUB_ENV"
+          printf 'PANVK_NOTICES=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_NOTICES_FILES[0]}" >> "$GITHUB_ENV"
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -324,6 +349,8 @@ jobs:
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          unzip -Z1 build/apk/idroid.apk | grep -Fxq 'lib/arm64-v8a/libvulkan_panfrost.so'
+          unzip -p build/apk/idroid.apk assets/NOTICES.txt | grep -Fq '== PanVK (libvulkan_panfrost.so), built elsewhere'
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
