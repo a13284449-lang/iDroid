@@ -220,14 +220,29 @@ jobs:
           URL="https://github.com/JimVulkan/mali-panvk/releases/download/${PANVK_VERSION}/mali-panvk-27.0.0-devel-r10.zip"
           curl --fail --location --retry 3 "$URL" --output "$ARCHIVE"
           printf '%s  %s\n' "$PANVK_SHA256" "$ARCHIVE" | sha256sum --check
-          unzip -q "$ARCHIVE" -d build/panvk/unpacked
+          python3 - "$ARCHIVE" build/panvk/unpacked <<'PY'
+          import pathlib, sys, zipfile
+          archive, destination = map(pathlib.Path, sys.argv[1:])
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"PanVK ZIP CRC failure: {bad}")
+              print("PanVK archive entries:")
+              for item in z.infolist():
+                  print(f"  {item.filename} ({item.file_size} bytes)")
+              z.extractall(destination)
+          PY
           mapfile -t PANVK_LIBS < <(find build/panvk/unpacked -type f -name libvulkan_panfrost.so)
-          mapfile -t PANVK_NOTICES_FILES < <(find build/panvk/unpacked -type f -name NOTICE.txt)
-          test "${#PANVK_LIBS[@]}" -eq 1
-          test "${#PANVK_NOTICES_FILES[@]}" -eq 1
+          mapfile -t PANVK_NOTICES_FILES < <(find build/panvk/unpacked -type f \( -name NOTICE.txt -o -name NOTICE \))
+          printf 'Found %s PanVK libraries and %s notice files\n' "${#PANVK_LIBS[@]}" "${#PANVK_NOTICES_FILES[@]}"
+          find build/panvk/unpacked -maxdepth 3 -type f -printf '%p (%s bytes)\n'
+          test "${#PANVK_LIBS[@]}" -eq 1 || { echo "::error::Expected exactly one libvulkan_panfrost.so"; exit 1; }
+          test "${#PANVK_NOTICES_FILES[@]}" -eq 1 || { echo "::error::Expected exactly one NOTICE.txt or NOTICE file"; exit 1; }
           test -s "${PANVK_LIBS[0]}"
           test -s "${PANVK_NOTICES_FILES[0]}"
-          "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "${PANVK_LIBS[0]}" | grep -q 'AArch64'
+          ELF_INFO=$("$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "${PANVK_LIBS[0]}") || { echo "::error::llvm-readelf could not parse PanVK ELF"; exit 1; }
+          printf '%s\n' "$ELF_INFO"
+          grep -q 'AArch64' <<< "$ELF_INFO" || { echo "::error::PanVK library is not AArch64"; exit 1; }
           printf 'PANVK=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_LIBS[0]}" >> "$GITHUB_ENV"
           printf 'PANVK_NOTICES=%s/%s\n' "$GITHUB_WORKSPACE" "${PANVK_NOTICES_FILES[0]}" >> "$GITHUB_ENV"
 
