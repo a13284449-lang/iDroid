@@ -55,6 +55,7 @@ env:
   XCODE_VERSION: "27.2"
   PANVK_VERSION: "v1.6.0"
   PANVK_SHA256: "7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c"
+  APK_MANIFEST_PACKAGE: "dev.idroid.panel.panvk"
 
 jobs:
   ios-kept:
@@ -366,6 +367,21 @@ jobs:
           if grep '^build-apk.sh: no' build/apk.log | grep -v '^build-apk.sh: no git tag:'; then exit 1; fi
           unzip -Z1 build/apk/idroid.apk | grep -Fxq 'lib/arm64-v8a/libvulkan_panfrost.so'
           unzip -p build/apk/idroid.apk assets/NOTICES.txt | grep -Fq '== PanVK (libvulkan_panfrost.so), built elsewhere'
+          # This branch must install beside the regular iDroid, never replace it.
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          BADGING=$("$BT/aapt" dump badging build/apk/idroid.apk)
+          APP_ID=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p")
+          LAUNCHER=$(printf '%s\n' "$BADGING" | sed -n "s/^launchable-activity: name='\\([^']*\\)'.*/\\1/p")
+          test "$APP_ID" = "$APK_MANIFEST_PACKAGE" || { echo "::error::unexpected APK application ID: $APP_ID"; exit 1; }
+          test "$LAUNCHER" = "dev.idroid.panel.MainActivity" || { echo "::error::unexpected launcher activity: $LAUNCHER"; exit 1; }
+          MANIFEST_DUMP=$("$BT/aapt" dump xmltree build/apk/idroid.apk AndroidManifest.xml)
+          for authority in dev.idroid.panel.panvk.logs dev.idroid.panel.panvk.files; do
+            printf '%s\n' "$MANIFEST_DUMP" | grep -Fq "$authority" || { echo "::error::missing isolated provider authority: $authority"; exit 1; }
+          done
+          printf '%s\n' "$MANIFEST_DUMP" | grep -Fq 'dev.idroid.panel.panvk.settings' || { echo "::error::settings task affinity is not isolated"; exit 1; }
+          if printf '%s\n' "$MANIFEST_DUMP" | grep -Eq 'dev\\.idroid\\.panel\\.(logs|files)'; then
+            echo "::error::APK still contains an original iDroid provider authority"; exit 1
+          fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
